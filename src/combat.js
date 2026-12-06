@@ -1,182 +1,101 @@
-import { readdir, readFile } from "node:fs/promises";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { encounter } from "../src/combat.js";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const character = {
+  str: 30,
+  con: 8,
+  level: 5,
+};
 
-const MONSTERS_DIR = path.join(__dirname, "../data/monsters");
+test("player wins when attack damage defeats the monster", async (t) => {
+  t.mock.method(Math, "random", () => 0);
 
-let monstersCache = null;
+  const result = await encounter(character, 50);
 
-async function loadMonsters() {
-  if (monstersCache) {
-    return monstersCache;
-  }
+  assert.equal(result.won, true);
+  assert.equal(result.remainingMonsterHP, 0);
+  assert.equal(result.xpEarned, 25);
+});
 
-  const files = await readdir(MONSTERS_DIR);
+test("player loses when monster defeats the player", async (t) => {
+  t.mock.method(Math, "random", () => 0);
 
-  const monsterFiles = files.filter((file) => file.endsWith(".json"));
+  const weakCharacter = {
+    str: 0,
+    con: 1,
+    level: 1,
+  };
 
-  const monsters = await Promise.all(
-    monsterFiles.map(async (file) => {
-      const filePath = path.join(MONSTERS_DIR, file);
-      const content = await readFile(filePath, "utf-8");
+  const result = await encounter(weakCharacter, 50);
 
-      return JSON.parse(content);
-    }),
+  assert.equal(result.won, false);
+  assert.equal(result.remainingPlayerHP, 0);
+  assert.equal(result.xpEarned, 0);
+  assert.equal(result.itemDropped, null);
+});
+
+test("item is dropped when drop chance succeeds", async (t) => {
+  const randomValues = [0, 0, 0];
+
+  t.mock.method(Math, "random", () => randomValues.shift() ?? 0);
+
+  const result = await encounter(character, 50);
+
+  assert.equal(result.itemDropped, "Debugger's Lens");
+});
+
+test("item is not dropped when drop chance fails", async (t) => {
+  const randomValues = [0, 0, 0.99];
+
+  t.mock.method(Math, "random", () => randomValues.shift() ?? 0.99);
+
+  const result = await encounter(character, 50);
+
+  assert.equal(result.itemDropped, null);
+});
+
+test("rejects invalid character data", async () => {
+  await assert.rejects(encounter(null, 50), /A valid character is required/);
+});
+
+test("rejects invalid STR", async () => {
+  await assert.rejects(
+    encounter({ ...character, str: -1 }, 50),
+    /Character STR must be a non-negative integer/,
   );
+});
 
-  monstersCache = monsters;
-
-  return monsters;
-}
-
-function getDifficulty(prSize) {
-  if (!Number.isInteger(prSize) || prSize < 0) {
-    throw new Error("PR size must be a non-negative integer");
-  }
-
-  if (prSize <= 50) return "easy";
-  if (prSize <= 200) return "medium";
-  if (prSize <= 500) return "hard";
-
-  return "boss";
-}
-
-function selectMonster(monsters, difficulty) {
-  const availableMonsters = monsters.filter(
-    (monster) => monster.difficulty === difficulty,
+test("rejects invalid CON", async () => {
+  await assert.rejects(
+    encounter({ ...character, con: 0 }, 50),
+    /Character CON must be a positive integer/,
   );
+});
 
-  if (availableMonsters.length === 0) {
-    throw new Error(`No monsters found for difficulty: ${difficulty}`);
-  }
+test("rejects invalid character level", async () => {
+  await assert.rejects(
+    encounter({ ...character, level: 0 }, 50),
+    /Character level must be a positive integer/,
+  );
+});
 
-  const randomIndex = Math.floor(Math.random() * availableMonsters.length);
+test("rejects invalid PR size", async () => {
+  await assert.rejects(
+    encounter(character, -1),
+    /PR size must be a non-negative integer/,
+  );
+});
 
-  return availableMonsters[randomIndex];
-}
-
-function calculatePlayerHP(character) {
-  return character.con * 10;
-}
-
-function calculatePlayerAttack(character) {
-  const randomBonus = Math.floor(Math.random() * character.level) + 1;
-
-  return character.str + randomBonus;
-}
-
-function calculateMonsterAttack(monster) {
-  return monster.attack;
-}
-
-function simulateCombat(character, monster) {
-  let playerHP = calculatePlayerHP(character);
-  let monsterHP = monster.hp;
-  let rounds = 0;
-
-  const combatLog = [];
-
-  while (playerHP > 0 && monsterHP > 0) {
-    rounds++;
-
-    const playerDamage = calculatePlayerAttack(character);
-
-    monsterHP = Math.max(0, monsterHP - playerDamage);
-
-    combatLog.push({
-      round: rounds,
-      attacker: "player",
-      damage: playerDamage,
-      monsterHP,
-    });
-
-    if (monsterHP <= 0) {
-      combatLog.push({
-        round: rounds,
-        message: `${monster.name} was defeated`,
-      });
-
-      break;
-    }
-
-    const monsterDamage = calculateMonsterAttack(monster);
-
-    playerHP = Math.max(0, playerHP - monsterDamage);
-
-    combatLog.push({
-      round: rounds,
-      attacker: "monster",
-      damage: monsterDamage,
-      playerHP,
-    });
-  }
-
-  return {
-    won: monsterHP <= 0,
-    rounds,
-    remainingPlayerHP: playerHP,
-    remainingMonsterHP: monsterHP,
-    combatLog,
-  };
-}
-
-function calculateRewards(monster, won) {
-  if (!won) {
-    return {
-      xpEarned: 0,
-      itemDropped: null,
-    };
-  }
-
-  const dropChance = monster.drop_chance ?? 0;
-  const itemDropped =
-    monster.drop && Math.random() < dropChance ? monster.drop : null;
-
-  return {
-    xpEarned: monster.xp_reward,
-    itemDropped,
-  };
-}
-
-export async function encounter(character, prSize) {
-  if (!character || typeof character !== "object") {
-    throw new Error("A valid character is required");
-  }
-
-  if (!Number.isInteger(character.str) || character.str < 0) {
-    throw new Error("Character STR must be a non-negative integer");
-  }
-
-  if (!Number.isInteger(character.con) || character.con <= 0) {
-    throw new Error("Character CON must be a positive integer");
-  }
-
-  if (!Number.isInteger(character.level) || character.level < 1) {
-    throw new Error("Character level must be a positive integer");
-  }
-
-  const difficulty = getDifficulty(prSize);
-
-  const monsters = await loadMonsters();
-
-  const monster = selectMonster(monsters, difficulty);
-
-  const combatResult = simulateCombat(character, monster);
-
-  const rewards = calculateRewards(monster, combatResult.won);
-
-  return {
-    won: combatResult.won,
-    monster: monster.name,
-    difficulty,
-    rounds: combatResult.rounds,
-    remainingPlayerHP: combatResult.remainingPlayerHP,
-    remainingMonsterHP: combatResult.remainingMonsterHP,
-    xpEarned: rewards.xpEarned,
-    itemDropped: rewards.itemDropped,
-    combatLog: combatResult.combatLog,
-  };
+for (const [difficulty, prSize] of [
+  ["medium", 100],
+  ["hard", 300],
+  ["boss", 600],
+]) {
+  test(`handles missing ${difficulty} monster`, async () => {
+    await assert.rejects(
+      encounter(character, prSize),
+      new RegExp(`No monsters found for difficulty: ${difficulty}`),
+    );
+  });
 }
